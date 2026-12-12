@@ -1,0 +1,83 @@
+name: Cloud Video Render (ZIP + SH)
+
+on:
+  workflow_dispatch:
+    inputs:
+      script_name:
+        description: "Nama file .sh di root ZIP"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  render-video:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare & Validate ZIP Payload
+        run: |
+          rm -rf work output_video
+          mkdir -p work output_video
+          unzip -q -o render_payload.zip -d work
+          cd work
+          SCRIPT_NAME="${{ inputs.script_name }}"
+          if [ ! -f "$SCRIPT_NAME" ]; then
+            echo "File $SCRIPT_NAME tidak ditemukan di root ZIP"
+            exit 1
+          fi
+          sed -i 's/$//' "$SCRIPT_NAME"
+          chmod +x "$SCRIPT_NAME"
+          find . -type f ( -iname "*.mp4" -o -iname "*.mkv" -o -iname "*.webm" -o -iname "*.mov" ) > ../pre_videos.txt || true
+
+      - name: Execute Render Script
+        run: |
+          cd work
+          SCRIPT_NAME="${{ inputs.script_name }}"
+          bash "./$SCRIPT_NAME"
+
+      - name: Collect Rendered Video Output
+        run: |
+          python3 - << 'PYEOF'
+          import os, shutil
+
+          work = "work"
+          out_dir = "output_video"
+          pre = set()
+          if os.path.exists("pre_videos.txt"):
+              with open("pre_videos.txt") as f:
+                  pre = {line.strip().lstrip("./") for line in f if line.strip()}
+
+          candidates = []
+          for root, dirs, files in os.walk(work):
+              dirs[:] = [d for d in dirs if d not in ("node_modules", ".git")]
+              for fn in files:
+                  if fn.lower().endswith((".mp4", ".mkv", ".webm", ".mov")):
+                      full = os.path.join(root, fn)
+                      rel = os.path.relpath(full, work)
+                      sz = os.path.getsize(full)
+                      if sz > 0:
+                          is_new = 0 if rel in pre else 1
+                          is_mp4 = 1 if fn.lower().endswith(".mp4") else 0
+                          candidates.append((is_new, is_mp4, os.path.getmtime(full), sz, full, fn))
+
+          if not candidates:
+              raise SystemExit("Tidak ada file video output (.mp4/.mkv/.webm/.mov) setelah script selesai.")
+
+          candidates.sort(reverse=True)
+          chosen = candidates[0]
+          shutil.copy2(chosen[4], os.path.join(out_dir, chosen[5]))
+          print("Selected output:", chosen[4], "size:", chosen[3])
+          PYEOF
+
+      - name: Upload Rendered Video Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rendered-video
+          path: output_video/
+          retention-days: 1

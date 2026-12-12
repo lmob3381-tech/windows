@@ -31,9 +31,9 @@ jobs:
             echo "File $SCRIPT_NAME tidak ditemukan di root ZIP"
             exit 1
           fi
-          sed -i 's/$//' "$SCRIPT_NAME"
+          sed -i 's/\r$//' "$SCRIPT_NAME"
           chmod +x "$SCRIPT_NAME"
-          find . -type f ( -iname "*.mp4" -o -iname "*.mkv" -o -iname "*.webm" -o -iname "*.mov" ) > ../pre_videos.txt || true
+          find . -type f \( -iname "*.mp4" -o -iname "*.mkv" -o -iname "*.webm" -o -iname "*.mov" \) > ../pre_videos.txt || true
 
       - name: Execute Render Script
         run: |

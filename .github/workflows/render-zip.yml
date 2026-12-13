@@ -25,15 +25,19 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Install Render Dependencies (FFmpeg, Chromium Libs, Three.js, Remotion)
+      - name: Install Render Dependencies (Vulkan, Mesa, FFmpeg, Chromium, Three.js, Remotion)
         run: |
           sudo apt-get update -y >/dev/null
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y             ffmpeg imagemagick xvfb             libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2             libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2             libgbm1 libpango-1.0-0 libcairo2             fonts-dejavu-core fonts-liberation fonts-noto-color-emoji >/dev/null
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y             ffmpeg imagemagick xvfb             mesa-vulkan-drivers vulkan-tools libvulkan1             libgl1-mesa-dri libegl1 libgles2 libglx-mesa0             libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2             libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2             libgbm1 libpango-1.0-0 libcairo2             fonts-dejavu-core fonts-liberation fonts-noto-color-emoji >/dev/null
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y libasound2t64 >/dev/null 2>&1 ||             sudo DEBIAN_FRONTEND=noninteractive apt-get install -y libasound2 >/dev/null 2>&1 || true
+          if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
+            echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json" >> "$GITHUB_ENV"
+          fi
           npm install -g three @remotion/cli >/dev/null 2>&1 || true
           echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
           pip3 install --quiet imageio-ffmpeg pillow numpy --break-system-packages >/dev/null 2>&1 ||             pip3 install --quiet imageio-ffmpeg pillow numpy >/dev/null 2>&1 || true
           ffmpeg -version | head -n 1
+          vulkaninfo --summary 2>/dev/null | head -n 8 || true
           node -v
 
       - name: Prepare & Validate ZIP Payload
@@ -53,6 +57,9 @@ jobs:
 
       - name: Execute Render Script
         run: |
+          Xvfb :99 -screen 0 1920x1080x24 >/dev/null 2>&1 &
+          export DISPLAY=:99
+          sleep 1
           cd work
           SCRIPT_NAME="${{ inputs.script_name }}"
           bash "./$SCRIPT_NAME"

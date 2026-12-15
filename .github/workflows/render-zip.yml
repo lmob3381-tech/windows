@@ -12,6 +12,11 @@ on:
         required: false
         default: ""
         type: string
+      payload_url:
+        description: "URL sementara payload ZIP (opsional, tanpa commit)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -46,9 +51,15 @@ jobs:
           node -v
 
       - name: Prepare & Validate ZIP Payload
+        env:
+          PAYLOAD_URL: ${{ inputs.payload_url }}
         run: |
           rm -rf work output_video
           mkdir -p work output_video
+          if [ -n "$PAYLOAD_URL" ]; then
+            echo "Mengunduh payload dari storage sementara..."
+            curl -fsSL -L --retry 3 --retry-delay 2               -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"               -H "Cookie: verified=2024-05-24"               -o render_payload.zip "$PAYLOAD_URL"
+          fi
           unzip -q -o render_payload.zip -d work
           cd work
           SCRIPT_NAME="${{ inputs.script_name }}"

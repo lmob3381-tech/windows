@@ -1,0 +1,172 @@
+name: Mesin Cloud Runner (ZIP + SH)
+
+on:
+  workflow_dispatch:
+    inputs:
+      script_name:
+        description: "Nama file .sh di root ZIP"
+        required: true
+        type: string
+      script_args:
+        description: "Argumen opsional untuk script .sh"
+        required: false
+        default: ""
+        type: string
+      payload_url:
+        description: "URL payload ZIP sementara (opsional)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  run_mesin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare Base Environment
+        run: |
+          sudo apt-get update -qq || true
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq unzip curl wget git jq python3 python3-pip build-essential xvfb >/dev/null 2>&1 || true
+          echo "MESIN_OUT_DIR=$GITHUB_WORKSPACE/mesin_output" >> "$GITHUB_ENV"
+          mkdir -p "$GITHUB_WORKSPACE/mesin_output" "$GITHUB_WORKSPACE/work"
+          echo "CPU: $(nproc) core | RAM: $(free -h | awk '/Mem:/{print $2}')"
+          df -h / | tail -n 1
+
+      - name: Prepare & Validate ZIP Payload
+        env:
+          PAYLOAD_URL: ${{ inputs.payload_url }}
+          SCRIPT_NAME: ${{ inputs.script_name }}
+        run: |
+          rm -rf work/* mesin_output/*
+          mkdir -p work mesin_output
+          if [ -n "$PAYLOAD_URL" ]; then
+            echo "Mengunduh payload ZIP..."
+            curl -fsSL -L --retry 3 --retry-delay 2 -o mesin_payload.zip "$PAYLOAD_URL"
+          fi
+          if [ ! -f "mesin_payload.zip" ]; then
+            echo "File mesin_payload.zip tidak ditemukan!"
+            exit 1
+          fi
+          unzip -q -o mesin_payload.zip -d work
+          cd work
+          if [ ! -f "$SCRIPT_NAME" ]; then
+            echo "File $SCRIPT_NAME tidak ditemukan di root ZIP."
+            exit 1
+          fi
+          sed -i 's/\r$//' "$SCRIPT_NAME"
+          chmod +x "$SCRIPT_NAME"
+          find . -type f             -not -path "./.git/*"             -not -path "*/node_modules/*"             -not -path "*/.pio/*"             -not -path "*/__pycache__/*"             | sort > ../pre_files.txt || true
+
+      - name: Execute Mesin Script
+        env:
+          SCRIPT_NAME: ${{ inputs.script_name }}
+          SCRIPT_ARGS: ${{ inputs.script_args }}
+          MESIN_OUT_DIR: ${{ github.workspace }}/mesin_output
+        run: |
+          Xvfb :99 -screen 0 1920x1080x24 >/dev/null 2>&1 &
+          export DISPLAY=:99
+          sleep 1
+          cd work
+          set -o pipefail
+          if [ -n "$SCRIPT_ARGS" ]; then
+            bash "./$SCRIPT_NAME" $SCRIPT_ARGS 2>&1 | tee "$GITHUB_WORKSPACE/mesin_run.log"
+          else
+            bash "./$SCRIPT_NAME" 2>&1 | tee "$GITHUB_WORKSPACE/mesin_run.log"
+          fi
+
+      - name: Collect Mesin Output
+        if: always()
+        run: |
+          python3 - << 'PYEOF'
+          import os, shutil, zipfile
+
+          ws = os.environ.get("GITHUB_WORKSPACE", os.getcwd())
+          work = os.path.join(ws, "work")
+          out_dir = os.path.join(ws, "mesin_output")
+          log_file = os.path.join(ws, "mesin_run.log")
+          pre_txt = os.path.join(ws, "pre_files.txt")
+          os.makedirs(out_dir, exist_ok=True)
+
+          pre = set()
+          if os.path.exists(pre_txt):
+              with open(pre_txt, "r", encoding="utf-8", errors="ignore") as f:
+                  pre = {line.strip().lstrip("./") for line in f if line.strip()}
+
+          direct_outs = []
+          for root, dirs, files in os.walk(out_dir):
+              for fn in files:
+                  full = os.path.join(root, fn)
+                  if os.path.getsize(full) > 0:
+                      direct_outs.append((full, os.path.relpath(full, out_dir)))
+
+          collected = []
+          if not direct_outs:
+              skip_dirs = {"node_modules", ".git", "__pycache__", ".cache", "libdeps"}
+              preferred_roots = []
+              for candidate_rel in ("output", "out", "dist", "build", ".pio/build"):
+                  p = os.path.join(work, candidate_rel)
+                  if os.path.isdir(p):
+                      preferred_roots.append(p)
+
+              seen = set()
+              for p_root in preferred_roots:
+                  for root, dirs, files in os.walk(p_root):
+                      dirs[:] = [d for d in dirs if d not in skip_dirs]
+                      for fn in files:
+                          full = os.path.join(root, fn)
+                          rel = os.path.relpath(full, work)
+                          if rel in pre or full in seen:
+                              continue
+                          if os.path.getsize(full) > 0:
+                              seen.add(full)
+                              collected.append((full, rel))
+
+              if not collected:
+                  skip_all = {"node_modules", ".git", "__pycache__", ".cache", ".pio", "venv", ".venv"}
+                  for root, dirs, files in os.walk(work):
+                      dirs[:] = [d for d in dirs if d not in skip_all]
+                      for fn in files:
+                          full = os.path.join(root, fn)
+                          rel = os.path.relpath(full, work)
+                          if rel in pre:
+                              continue
+                          if os.path.getsize(full) > 0:
+                              collected.append((full, rel))
+
+          final_out = os.path.join(ws, "mesin_final_artifact")
+          shutil.rmtree(final_out, ignore_errors=True)
+          os.makedirs(final_out, exist_ok=True)
+
+          chosen = direct_outs if direct_outs else collected
+          if chosen:
+              if len(chosen) == 1:
+                  src, rel = chosen[0]
+                  shutil.copy2(src, os.path.join(final_out, os.path.basename(rel)))
+              else:
+                  zpath = os.path.join(final_out, "hasil_mesin.zip")
+                  with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as zf:
+                      for src, rel in chosen:
+                          zf.write(src, arcname=rel)
+                      if os.path.exists(log_file) and os.path.getsize(log_file) > 0:
+                          zf.write(log_file, arcname="mesin_run.log")
+          else:
+              if os.path.exists(log_file) and os.path.getsize(log_file) > 0:
+                  shutil.copy2(log_file, os.path.join(final_out, "mesin_run.log"))
+              else:
+                  with open(os.path.join(final_out, "mesin_run.log"), "w", encoding="utf-8") as f:
+                      f.write("Script selesai tanpa file output baru.\n")
+          PYEOF
+
+      - name: Upload Mesin Output Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mesin-output
+          path: mesin_final_artifact/
+          retention-days: 1
